@@ -18,6 +18,7 @@
 // @grant        GM.getValue
 // @grant        GM_getValue
 // @grant        GM.setValue
+// @grant        GM.setValues
 // @grant        GM_setValue
 // @grant        GM_addStyle
 // @grant        GM.addStyle
@@ -1436,6 +1437,7 @@
         let href = location.href.slice(0, 500);
 
         var storage = {
+            separatePosition: !ext && typeof GM !== 'undefined' && typeof GM.setValues === 'function',
             supportGM: typeof GM_getValue == 'function' && typeof GM_getValue('a', 'b') != 'undefined',
             supportGMPromise: typeof GM != 'undefined' && typeof GM.getValue == 'function' && typeof GM.getValue('a','b') != 'undefined',
             supportCrossSave: function() {
@@ -1466,6 +1468,9 @@
                         });
                     }
                     return extensionApi.storage.local.set({ [key]: value });
+                } else if (this.separatePosition && (key === 'searchData' || key === 'toolbarPosition')) {
+                    // A full save supersedes the last drag. Both writes update the revision for other tabs.
+                    return GM.setValues({toolbarPosition: null, [key]: value, configRevision: Math.random()});
                 } else if (this.supportGMPromise) {
                     return value === '' && typeof GM.deleteValue === 'function' ? GM.deleteValue(key) : GM.setValue(key, value);
                 } else if (this.supportGM) {
@@ -1497,6 +1502,13 @@
                 } else if (window.localStorage) {
                     value = window.localStorage.getItem(key);
                 };
+                if (key === 'searchData' && this.separatePosition && value?.prefConfig) {
+                    const saved = await this.getItem('toolbarPosition');
+                    if (saved) {
+                        value.prefConfig.position = saved.position;
+                        value.prefConfig.offset = saved.offset;
+                    }
+                }
                 if(cb) cb(value);
                 return value;
             },
@@ -7903,8 +7915,8 @@
                 this.customInput = false;
                 this.fontPool = [];
                 this.allSiteBtns = [];
-                this.allListBtns = [];
-                this.allLists = [];
+                this.allListBtns = new Map();
+                this.allLists = new Map();
                 this.dockerScaleBtns = [];
                 this.bar.style.visibility = "hidden";
                 let sitesNum = 0;
@@ -8259,7 +8271,7 @@
                     await this.createType(siteConfig);
                     sitesNum += siteConfig.sites.length;
                     if (sitesNum > 100) {
-                        await sleep(1);
+                        await yieldToPage();
                         sitesNum = 0;
                     }
                 }
@@ -8580,7 +8592,7 @@
                     await this.createType(siteConfig);
                     sitesNum += siteConfig.sites.length;
                     if (sitesNum > 200) {
-                        await sleep(1);
+                        await yieldToPage();
                         sitesNum = 0;
                     }
                 }
@@ -8754,8 +8766,8 @@
                 }
                 searchTypes = [];
                 this.allSiteBtns = [];
-                this.allListBtns = [];
-                this.allLists = [];
+                this.allListBtns = new Map();
+                this.allLists = new Map();
                 this.historyTypeEle = null;
                 for (let siteConfig of searchData.sitesConfig) {
                     await this.createType(siteConfig);
@@ -9117,14 +9129,7 @@
                     if (canMatch) {
                         btn.classList.remove("input-hide");
                         if (typeNode) typeNode.classList.remove("input-hide");
-                        let listItem;
-                        for (let i = 0; i < this.allListBtns.length; i++) {
-                            if (this.allListBtns[i].id == "list" + btn.dataset.id) {
-                                listItem = this.allListBtns[i];
-                                break;
-                            }
-                        }
-                        if (listItem) listItem.classList.remove("input-hide");
+                        this.allListBtns.get(btn)?.classList.remove("input-hide");
                         if (optionNum < 50 && inputWords && this.searchInput.value !== globMatchName) {
                             const isExist = this.filterGlob.querySelector(`option[value="${CSS.escape(globMatchName)}"]`);
                             if (!isExist) {
@@ -9137,17 +9142,7 @@
                     }
                 });
                 searchTypes.forEach(type => {
-                    let targetList;
-                    for (let i = 0; i < this.allLists.length; i++) {
-                        if (this.allLists[i].dataset.type == type.dataset.type) {
-                            targetList = this.allLists[i];
-                            break;
-                        }
-                    }
-                    if (!targetList) return;
-                    if (type.classList.contains("input-hide")) {
-                        targetList.classList.add("input-hide");
-                    } else targetList.classList.remove("input-hide");
+                    this.allLists.get(type)?.classList.toggle("input-hide", type.classList.contains("input-hide"));
                 });
                 let showType = this.bar.querySelector(".search-jumper-type:not(.input-hide)");
                 if (showType) {
@@ -9592,7 +9587,7 @@
                     a.setAttribute("ref", "noopener noreferrer");
                     self.bindSite(a, siteEle);
                     li.appendChild(a);
-                    self.allListBtns.push(li);
+                    self.allListBtns.set(siteEle, li);
                     if (icon && !searchData.prefConfig.noIcons) {
                         let iconSrc = icon.src || icon.dataset.src;
                         let img = document.createElement("img");
@@ -9614,7 +9609,7 @@
                 try {
                     for (let [index, siteEle] of sites.entries()) {
                         createItem(siteEle, siteEle.dataset.id);
-                        if (index%50 === 49) await sleep(1);
+                        if (index%50 === 49) await yieldToPage();
                     }
                 } catch(e) {
                     for (let index = 0; index < sites.length; index++) {
@@ -9622,7 +9617,7 @@
                         createItem(siteEle, siteEle.dataset.id);
                     }
                 }
-                this.allLists.push(list);
+                this.allLists.set(type, list);
                 return list;
             }
 
@@ -10362,7 +10357,7 @@
                 try {
                     for (let [i, site] of sites.entries()) {
                         await createItem(site, i);
-                        if (i % 100 === 99) await sleep(1);
+                        if (i % 100 === 99) await yieldToPage();
                     }
                 } catch(e) {
                     for (let i = 0; i < sites.length; i++) {
@@ -14777,6 +14772,37 @@
             return canvas.toDataURL("image/png");
         }
 
+        let changedIcons = new Set();
+        let iconSaveTimer;
+        function saveIcon(key, value) {
+            cacheIcon[key] = value;
+            changedIcons.add(key);
+            if (iconSaveTimer) return;
+            iconSaveTimer = setTimeout(flushIcons, 250);
+            window.addEventListener('pagehide', flushIcons, {once: true});
+        }
+
+        async function flushIcons() {
+            if (!changedIcons.size) return;
+            clearTimeout(iconSaveTimer);
+            iconSaveTimer = null;
+            window.removeEventListener('pagehide', flushIcons);
+            // Merge only this page's additions with the latest cache from other tabs.
+            const cache = storage.supportGM ? GM_getValue('cacheIcon') || {} : cacheIcon;
+            for (const key of changedIcons) {
+                if (Object.hasOwn(cacheIcon, key)) cache[key] = cacheIcon[key];
+            }
+            cacheIcon = cache;
+            const batch = changedIcons;
+            changedIcons = new Set();
+            try {
+                await storage.setItem('cacheIcon', cache);
+            } catch (error) {
+                for (const key of batch) changedIcons.add(key);
+                throw error;
+            }
+        }
+
         async function cacheFontIcon(icon) {
             if (ext && !searchData.prefConfig.cacheSwitch) return;
             let iconName = icon.className.trim().replace('fa fa-', '').replace(/ /g, '_');
@@ -14787,8 +14813,7 @@
                 await storage.setItem('cacheIcon', {[iconName]: cache}, true);
                 return;
             }
-            cacheIcon[iconName] = cache;
-            storage.setItem("cacheIcon", cacheIcon);
+            saveIcon(iconName, cache);
         }
 
         async function cacheAction(target) {
@@ -14803,8 +14828,7 @@
                     if (cacheIcon[src]) return cacheIcon[src];
                     cache = await image2Base64(target, true);
                     if (cache == 'data:,' || !cache) cache = 'fail';
-                    cacheIcon[src] = cache;
-                    storage.setItem("cacheIcon", cacheIcon);
+                    saveIcon(src, cache);
                 }
             } else {
                 await cacheFontIcon(target);
@@ -14828,6 +14852,7 @@
                 let needCache = cachePool.length > 0;
                 await Promise.all([cachePoolAction(), cachePoolAction(), cachePoolAction(), cachePoolAction(), cachePoolAction()]);
                 if (needCache) {
+                    await flushIcons();
                     if (noti) _GM_notification(i18n("cacheOver"));
                     debug(i18n("cacheOver"));
                 }
@@ -14846,6 +14871,7 @@
                     await cacheAction(cacheFontPool.shift());
                 }
                 if (needCache) {
+                    await flushIcons();
                     let str = 'All font icons cached!';
                     debug(str);
                 }
@@ -15374,7 +15400,10 @@
                 logoSvg.style.cursor = "";
                 searchBar.closeOpenType();
                 searchBar.initPos(relX, relY, posX, posY);
-                storage.setItem("searchData", searchData);
+                if (storage.separatePosition) {
+                    const {position, offset} = searchData.prefConfig;
+                    storage.setItem('toolbarPosition', {position, offset});
+                } else storage.setItem("searchData", searchData);
             };
 
             let startPos = {x: 0, y: 0};
@@ -18726,6 +18755,11 @@
             }
         }
 
+        function yieldToPage() {
+            // Nested timers are clamped to 4 ms even when there is no other work.
+            return globalThis.scheduler?.yield?.() ?? sleep(1);
+        }
+
         async function sleep(time) {
             if (splitTaskSignal) {
                 const signal = splitTaskSignal;
@@ -18752,18 +18786,20 @@
                 'sortSiteNames', 'globalInPageWords', 'navEnable', 'referrer', 'clickLink', 'disableHighlight',
                 'lastHighlight', 'allPageNewMode', 'lastAddType'];
             if (!ext) keys.push('cacheIcon', 'inPagePostParams');
+            if (storage.separatePosition) keys.push('configRevision');
             const [data, pageActions] = await Promise.all([
                 ext ? extensionApi.storage.local.get(keys) :
                     Promise.all(keys.map(async key => [key, await storage.getItem(key)])).then(Object.fromEntries),
                 ext ? storage.getListItem("inPagePostParams", location.hostname) : null
             ]);
             let _searchData = data.searchData;
+            storage.configRevision = data.configRevision;
             cacheKeywords = data.cacheKeywords || '';
             cacheFilter = data.cacheFilter || '';
             disableState = data.disableState || false;
             tipsStorage = data.tipsStorage || [];
             lastSign = data.lastSign || false;
-            storage.setItem("lastSign", false);
+            if (data.lastSign !== false) storage.setItem("lastSign", false);
             if (typeof storage.listItemCache.inPagePostParams === 'undefined') {
                 storage.listItemCache.inPagePostParams = data.inPagePostParams || null;
             }
@@ -18968,8 +19004,8 @@
             initView();
             searchBar.siteIndex = 1;
             searchBar.allSiteBtns = [];
-            searchBar.allListBtns = [];
-            searchBar.allLists = [];
+            searchBar.allListBtns = new Map();
+            searchBar.allLists = new Map();
             targetElement = getBody(document);
             if (isSplitPage) {
                 const buttons = new Map();
@@ -19114,8 +19150,11 @@
                 return;
             }
             init(async () => {
-                if (isInConfigPage || searchData.prefConfig.syncBuild) {
-                    searchData = await storage.getItem("searchData");
+                const sync = isInConfigPage || searchData.prefConfig.syncBuild;
+                const revision = sync && storage.separatePosition ? await storage.getItem('configRevision') : undefined;
+                if (sync && (!storage.separatePosition || revision !== storage.configRevision)) {
+                    searchData = await storage.getItem("searchData") || searchData;
+                    storage.configRevision = revision;
                     if (searchBar && searchData.lastModified && lastModified != searchData.lastModified) {
                         searchBar.refreshEngines();
                         document.dispatchEvent(new Event('dataChanged'));
