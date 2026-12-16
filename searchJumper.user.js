@@ -1437,7 +1437,7 @@
         let href = location.href.slice(0, 500);
 
         var storage = {
-            separatePosition: !ext && typeof GM !== 'undefined' && typeof GM.setValues === 'function',
+            separatePosition: ext || (typeof GM !== 'undefined' && typeof GM.setValues === 'function'),
             supportGM: typeof GM_getValue == 'function' && typeof GM_getValue('a', 'b') != 'undefined',
             supportGMPromise: typeof GM != 'undefined' && typeof GM.getValue == 'function' && typeof GM.getValue('a','b') != 'undefined',
             supportCrossSave: function() {
@@ -1467,6 +1467,7 @@
                             return false;
                         });
                     }
+                    if (key === 'searchData') return extensionApi.storage.local.set(searchDataValues(value));
                     return extensionApi.storage.local.set({ [key]: value });
                 } else if (this.separatePosition && (key === 'searchData' || key === 'toolbarPosition')) {
                     // A full save supersedes the last drag. Both writes update the revision for other tabs.
@@ -1489,8 +1490,8 @@
             getItem: async function (key, cb) {
                 var value;
                 if (ext) {
-                    let result = await extensionApi.storage.local.get([key]);
-                    value = result && result[key];
+                    const result = await extensionApi.storage.local.get(key === 'searchData' ? [key, 'toolbarPosition'] : [key]);
+                    value = key === 'searchData' ? readSearchData(result) : result[key];
                 } else if (this.supportGMPromise) {
                     value = await GM.getValue(key);
                 } else if (this.supportGM) {
@@ -1502,15 +1503,15 @@
                 } else if (window.localStorage) {
                     value = window.localStorage.getItem(key);
                 };
-                if (key === 'searchData' && this.separatePosition && value?.prefConfig) {
-                    const saved = await this.getItem('toolbarPosition');
-                    if (saved) {
-                        value.prefConfig.position = saved.position;
-                        value.prefConfig.offset = saved.offset;
-                    }
+                if (!ext && key === 'searchData' && this.separatePosition && value?.prefConfig) {
+                    readSearchData({searchData: value, toolbarPosition: await this.getItem('toolbarPosition')});
                 }
                 if(cb) cb(value);
                 return value;
+            },
+            getItems: function (keys) {
+                return ext ? extensionApi.storage.local.get(keys) :
+                    Promise.all(keys.map(async key => [key, await this.getItem(key)])).then(Object.fromEntries);
             },
             getListItem: async function(list, key) {
                 if (ext && list === 'inPagePostParams') {
@@ -1571,6 +1572,19 @@
                     try { return normalize(url) === target; } catch { return false; }
                 });
             } catch { return false; }
+        }
+
+        function readSearchData({searchData, toolbarPosition}) {
+            if (searchData?.prefConfig && toolbarPosition) {
+                searchData.prefConfig.position = toolbarPosition.position;
+                searchData.prefConfig.offset = toolbarPosition.offset;
+            }
+            return searchData;
+        }
+
+        function searchDataValues(searchData) {
+            // A full save includes the toolbar position. Preference changes need not advance lastModified.
+            return {searchData, toolbarPosition: null, searchDataRevision: Math.random()};
         }
 
         function createConfigService(read, write, request) {
@@ -10451,6 +10465,19 @@
                                 loadIcon(si);
                             }
                         });
+                        if (ext && searchData.prefConfig.cacheSwitch && waitIconList.length) {
+                            extensionApi.runtime.sendMessage({action: 'getIconCache', detail: {
+                                keys: waitIconList.map(icon => icon.dataset.src)
+                            }}).then(cached => {
+                                waitIconList.forEach(icon => {
+                                    const data = cached?.[icon.dataset.src];
+                                    if (!icon.src && /^data:/.test(data)) {
+                                        icon.dataset.iconSrc = icon.dataset.src;
+                                        loadIcon(icon, data);
+                                    }
+                                });
+                            }).catch(error => console.warn('SearchJumper icon cache:', error));
+                        }
                     }
                 } else {
                     if (!self.historyTypeEle) {
@@ -16284,8 +16311,14 @@
             if (isInConfigPage && !isAllPage && isConfigUrl(location.href, searchData.prefConfig.configPage, ext && chrome.runtime.getURL('config/index.html'))) {
                 if (ext) {
                     cacheIcon = await extensionApi.runtime.sendMessage({action: 'getIconCache'}) || {};
-                    chrome.storage.onChanged.addListener((changes, area) => {
-                        if (area === 'local' && changes.cacheIcon) cacheIcon = changes.cacheIcon.newValue || {};
+                    chrome.storage.onChanged.addListener(async (changes, area) => {
+                        if (area !== 'local') return;
+                        if (changes.cacheIcon) cacheIcon = changes.cacheIcon.newValue || {};
+                        else if (changes.cacheIconUpdates) {
+                            const updates = changes.cacheIconUpdates.newValue || {};
+                            cacheIcon = Object.keys(updates).length ? {...cacheIcon, ...updates} :
+                                (await extensionApi.storage.local.get('cacheIcon')).cacheIcon || {};
+                        }
                     });
                 }
                 let sendMessageTimer, received = false;
@@ -18785,15 +18818,17 @@
                 'lastSign', 'historySites', 'historyType', 'sortTypeNames',
                 'sortSiteNames', 'globalInPageWords', 'navEnable', 'referrer', 'clickLink', 'disableHighlight',
                 'lastHighlight', 'allPageNewMode', 'lastAddType'];
-            if (!ext) keys.push('cacheIcon', 'inPagePostParams');
-            if (storage.separatePosition) keys.push('configRevision');
+            if (ext) keys.push('searchDataRevision', 'toolbarPosition');
+            else {
+                keys.push('cacheIcon', 'inPagePostParams');
+                if (storage.separatePosition) keys.push('configRevision');
+            }
             const [data, pageActions] = await Promise.all([
-                ext ? extensionApi.storage.local.get(keys) :
-                    Promise.all(keys.map(async key => [key, await storage.getItem(key)])).then(Object.fromEntries),
+                storage.getItems(keys),
                 ext ? storage.getListItem("inPagePostParams", location.hostname) : null
             ]);
-            let _searchData = data.searchData;
-            storage.configRevision = data.configRevision;
+            const _searchData = ext ? readSearchData(data) : data.searchData;
+            storage.configRevision = ext ? data.searchDataRevision : data.configRevision;
             cacheKeywords = data.cacheKeywords || '';
             cacheFilter = data.cacheFilter || '';
             disableState = data.disableState || false;
@@ -19151,7 +19186,11 @@
             }
             init(async () => {
                 const sync = isInConfigPage || searchData.prefConfig.syncBuild;
-                const revision = sync && storage.separatePosition ? await storage.getItem('configRevision') : undefined;
+                const keys = ['globalInPageWords', 'navEnable'];
+                if (sync && ext) keys.push('searchDataRevision', 'toolbarPosition');
+                else if (sync && storage.separatePosition) keys.push('configRevision');
+                const state = await storage.getItems(keys);
+                const revision = ext ? state.searchDataRevision : state.configRevision;
                 if (sync && (!storage.separatePosition || revision !== storage.configRevision)) {
                     searchData = await storage.getItem("searchData") || searchData;
                     storage.configRevision = revision;
@@ -19159,21 +19198,15 @@
                         searchBar.refreshEngines();
                         document.dispatchEvent(new Event('dataChanged'));
                     }
+                } else if (state.toolbarPosition) {
+                    readSearchData({searchData, toolbarPosition: state.toolbarPosition});
                 }
-                let oldGlobalInPageWords = globalInPageWords || '';
-                storage.getItem("globalInPageWords", data => {
-                    globalInPageWords = (data || '');
-                    if (oldGlobalInPageWords != globalInPageWords) {
-                        if (searchBar) searchBar.refreshPageWords();
-                    }
-                });
-                let oldNavEnable = navEnable || false;
-                storage.getItem("navEnable", data => {
-                    navEnable = (typeof data === "undefined" ? true : data);
-                    if (oldNavEnable != navEnable) {
-                        if (searchBar) searchBar.refreshNav();
-                    }
-                });
+                const oldGlobalInPageWords = globalInPageWords || '';
+                globalInPageWords = state.globalInPageWords || '';
+                if (oldGlobalInPageWords != globalInPageWords) searchBar?.refreshPageWords();
+                const oldNavEnable = navEnable || false;
+                navEnable = typeof state.navEnable === 'undefined' ? true : state.navEnable;
+                if (oldNavEnable != navEnable) searchBar?.refreshNav();
             });
         }
 
