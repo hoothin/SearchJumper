@@ -198,7 +198,7 @@ e.g.,`https://github.com/hoothin/SearchJumper#sjhl=SearchJumper&i=7`
 ``` json
 {
   "name": "💲USD to RMB",
-  "url": "showTips:https://api.exchangerate.host/convert?from=USD&to=CNY&amount=1 \n{name}<br/><i>%sr USD = {json.result|*%sr.replace(/\\D/,'')} RMB</i>",
+  "url": "showTips:https://allratestoday.com/api/compat/exchangerate-host/convert?from=USD&to=CNY&amount=1 \n{name}<br/><i>%sr USD = {json.result|*%sr.replace(/\\D/,'')} RMB</i>",
   "kwFilter": "\\d\\$|\\$\\d"
 }
 ```
